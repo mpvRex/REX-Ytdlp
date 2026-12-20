@@ -8,4 +8,11 @@ data class ExtractionOptions(
     val cookiesFilePath: String? = null,
     val extractorArgs: String? = null,
     val geoBypass: Boolean = true,
+    /**
+     * Caps playlist extraction entries (`--playlist-end`).
+     * Callers choose this (e.g. playlist import) to keep IDs payloads small;
+     * null = extractor default (MAX_IMPORTED_PLAYLIST_ENTRIES).
+     * Added in interface v2 — older hosts never send it, so it is optional.
+     */
+    val playlistLimit: Int? = null,
 )

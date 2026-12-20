@@ -110,6 +110,30 @@ def download_ytdlp(dest_path, nightly=False, log_callback=None):
                 pass
         raise e
 
+class _CollectingLogger:
+    """Surfaces yt-dlp's swallowed error/warning messages when ignoreerrors is on."""
+
+    def __init__(self):
+        self.errors = []
+        self.warnings = []
+
+    def debug(self, msg):
+        pass
+
+    def info(self, msg):
+        pass
+
+    def warning(self, msg):
+        text = str(msg).strip()
+        if text and text not in self.warnings and len(self.warnings) < 10:
+            self.warnings.append(text)
+
+    def error(self, msg):
+        text = str(msg).strip()
+        if text and text not in self.errors and len(self.errors) < 10:
+            self.errors.append(text)
+
+
 def _get_ydl_opts(args):
     import yt_dlp
     ydl_opts = {}
@@ -156,10 +180,27 @@ def extract_media(ytdl_path, quickjs_path, url, cli_args_json, cert_file=None):
     ydl_opts['no_warnings'] = True
     ydl_opts['ignoreerrors'] = True
 
+    # ignoreerrors=True makes yt-dlp log failures instead of raising, so a hard
+    # failure ends up as a None result (or an empty/all-None playlist). Attach a
+    # collecting logger so we can re-raise the real reason for the host app.
+    logger = _CollectingLogger()
+    ydl_opts['logger'] = logger
+
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
         info = ydl.extract_info(url, download=False)
         if not info:
-            return None
+            raise RuntimeError(_describe_ytdlp_failure(logger, url))
         sanitized = ydl.sanitize_info(info)
+        if isinstance(sanitized, dict) and sanitized.get('_type') == 'playlist':
+            entries = sanitized.get('entries') or []
+            has_valid_entry = any(entry is not None for entry in entries)
+            if not has_valid_entry and (entries or logger.errors):
+                raise RuntimeError(_describe_ytdlp_failure(logger, url))
         return json.dumps(sanitized)
+
+
+def _describe_ytdlp_failure(logger, url):
+    lines = logger.errors or logger.warnings or []
+    head = "; ".join(lines[:3]) if lines else "no output produced"
+    return "yt-dlp failed for %s: %s" % (url, head)
 

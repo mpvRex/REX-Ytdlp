@@ -206,16 +206,27 @@ object YtdlpManager {
                     add("--no-progress")
                     add("--ignore-errors")
                     add("--playlist-end")
-                    add(MAX_IMPORTED_PLAYLIST_ENTRIES.toString())
+                    add(
+                        (options.playlistLimit?.takeIf { it > 0 }
+                            ?.coerceAtMost(MAX_IMPORTED_PLAYLIST_ENTRIES)
+                            ?: MAX_IMPORTED_PLAYLIST_ENTRIES)
+                            .toString()
+                    )
 
                     if (quickJs.isFile) {
                         add("--js-runtimes")
                         add("quickjs:${quickJs.absolutePath}")
                     }
 
-                    options.userAgent?.takeIf(String::isNotBlank)?.let {
-                        add("--user-agent")
-                        add(it)
+                    options.userAgent?.takeIf(String::isNotBlank)?.let { ua ->
+                        if (isYouTubeUrl(url) && isMobileUserAgent(ua)) {
+                            // YouTube serves a mobile singleColumn layout for mobile UAs, which
+                            // yt-dlp's YoutubeTabIE cannot parse ("Unable to recognize tab page").
+                            Log.w(TAG, "Ignoring mobile User-Agent for YouTube playlist extraction")
+                        } else {
+                            add("--user-agent")
+                            add(ua)
+                        }
                     }
                     options.referer?.takeIf(String::isNotBlank)?.let {
                         add("--referer")
@@ -223,6 +234,10 @@ object YtdlpManager {
                     }
                     options.proxy?.takeIf(String::isNotBlank)?.let {
                         add("--proxy")
+                        add(it)
+                    }
+                    options.extractorArgs?.takeIf(String::isNotBlank)?.let {
+                        add("--extractor-args")
                         add(it)
                     }
                     options.cookiesFilePath?.takeIf(String::isNotBlank)?.let {
@@ -362,7 +377,7 @@ object YtdlpManager {
         }.getOrNull()
     }
 
-    private fun parsePlaylistMetadata(source: String, payload: String): PlaylistResult? {
+    internal fun parsePlaylistMetadata(source: String, payload: String): PlaylistResult? {
         return runCatching {
             val root = JSONObject(payload)
             val entriesJson = root.optJSONArray("entries") ?: return null
@@ -378,8 +393,6 @@ object YtdlpManager {
                     ?: (if (id != null) "https://www.youtube.com/watch?v=$id" else null)
                     ?: continue
 
-                if (!seenUrls.add(url)) continue
-
                 val title = sequenceOf("title", "fulltitle", "id")
                     .mapNotNull { item.optionalString(it) }
                     .firstOrNull() ?: "Video ${entries.size + 1}"
@@ -388,10 +401,20 @@ object YtdlpManager {
                     .mapNotNull { item.optionalString(it) }
                     .firstOrNull()
 
-                val thumbnail = item.optionalString("thumbnail")
-                    ?: (if (id != null) "https://i.ytimg.com/vi/$id/hqdefault.jpg" else null)
-
                 val duration = item.optDouble("duration", 0.0).toInt()
+
+                // Skip unplayable YouTube placeholder entries emitted by --flat-playlist
+                val isUnavailablePlaceholder =
+                    (title == "[Deleted video]" || title == "[Private video]") &&
+                        artist == null &&
+                        duration <= 0
+                if (isUnavailablePlaceholder) continue
+
+                if (!seenUrls.add(url)) continue
+
+                val thumbnail = item.optionalString("thumbnail")
+                    ?: extractBestThumbnailUrl(item.optJSONArray("thumbnails"))
+                    ?: (if (id != null) "https://i.ytimg.com/vi/$id/hqdefault.jpg" else null)
 
                 entries += PlaylistEntry(
                     id = id,
@@ -408,8 +431,28 @@ object YtdlpManager {
                 sourceUrl = source,
                 title = root.optionalString("title") ?: "Playlist",
                 entries = entries,
+                totalCount = root.optInt("playlist_count", 0),
             )
         }.getOrNull()
+    }
+
+    private fun extractBestThumbnailUrl(thumbnails: JSONArray?): String? {
+        if (thumbnails == null || thumbnails.length() == 0) return null
+        var bestUrl: String? = null
+        var bestArea = -1L
+        for (i in 0 until thumbnails.length()) {
+            val obj = thumbnails.optJSONObject(i) ?: continue
+            val url = obj.optionalString("url") ?: continue
+            if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) continue
+            val w = obj.optLong("width", 0L)
+            val h = obj.optLong("height", 0L)
+            val area = w * h
+            if (bestUrl == null || area >= bestArea) {
+                bestUrl = url
+                bestArea = area
+            }
+        }
+        return bestUrl
     }
 
     private fun readInstallationInfo(context: Context): YtdlpInstallationInfo {
@@ -782,8 +825,25 @@ object YtdlpManager {
         return match.groupValues[1].toIntOrNull()
     }
 
+    private fun isYouTubeUrl(url: String): Boolean {
+        val host = runCatching { java.net.URI(url.trim()).host?.lowercase() }.getOrNull() ?: return false
+        return host == "youtube.com" ||
+            host.endsWith(".youtube.com") ||
+            host == "youtu.be" ||
+            host.endsWith(".youtu.be") ||
+            host == "youtube-nocookie.com" ||
+            host.endsWith(".youtube-nocookie.com") ||
+            host == "yt.be" ||
+            host.endsWith(".yt.be")
+    }
+
+    private fun isMobileUserAgent(userAgent: String): Boolean =
+        MOBILE_UA_REGEX.containsMatchIn(userAgent)
+
     private fun JSONObject.optionalString(key: String): String? =
         optString(key)
             .trim()
             .takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+
+    private val MOBILE_UA_REGEX = Regex("\\b(Mobile|Android|iPhone|iPad|iPod)\\b", RegexOption.IGNORE_CASE)
 }

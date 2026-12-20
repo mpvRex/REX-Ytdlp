@@ -47,6 +47,10 @@ object IpcBundleConverter {
     // Playlist Result Keys
     const val KEY_SOURCE_URL = "source_url"
     const val KEY_ENTRIES_JSON = "entries_json"
+    const val KEY_TOTAL_COUNT = "total_count"
+
+    // Options Keys (playlist import)
+    const val KEY_OPT_PLAYLIST_LIMIT = "opt_playlist_limit"
 
     fun toBundle(status: YtdlpInstallationInfo): Bundle = Bundle().apply {
         putBoolean(KEY_IS_INSTALLED, status.isInstalled)
@@ -67,6 +71,7 @@ object IpcBundleConverter {
             cookiesFilePath = bundle.getString(KEY_OPT_COOKIES_PATH),
             extractorArgs = bundle.getString(KEY_OPT_EXTRACTOR_ARGS),
             geoBypass = bundle.getBoolean(KEY_OPT_GEO_BYPASS, true),
+            playlistLimit = bundle.getInt(KEY_OPT_PLAYLIST_LIMIT, 0).takeIf { it > 0 },
         )
     }
 
@@ -130,6 +135,7 @@ object IpcBundleConverter {
         putString(KEY_SOURCE_URL, result.sourceUrl)
         putString(KEY_TITLE, result.title)
         putString(KEY_ERROR_MESSAGE, result.errorMessage)
+        putInt(KEY_TOTAL_COUNT, result.totalCount)
 
         val jsonArray = JSONArray()
         result.entries.forEach { entry ->

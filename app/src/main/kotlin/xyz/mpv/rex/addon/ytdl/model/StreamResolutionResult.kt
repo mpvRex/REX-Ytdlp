@@ -46,6 +46,11 @@ data class PlaylistResult(
     val title: String? = null,
     val entries: List<PlaylistEntry> = emptyList(),
     val errorMessage: String? = null,
+    /**
+     * Total entries reported by the source platform (yt-dlp `playlist_count`).
+     * 0 = unknown (extraction capped or not reported).
+     */
+    val totalCount: Int = 0,
 ) {
     companion object {
         fun failure(sourceUrl: String, message: String): PlaylistResult =
