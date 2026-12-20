@@ -3,6 +3,7 @@ package xyz.mpv.rex.addon.ytdl.ipc
 import android.os.Bundle
 import org.json.JSONArray
 import org.json.JSONObject
+import xyz.mpv.rex.addon.ytdl.model.ChapterRef
 import xyz.mpv.rex.addon.ytdl.model.ExtractionOptions
 import xyz.mpv.rex.addon.ytdl.model.PlaylistEntry
 import xyz.mpv.rex.addon.ytdl.model.PlaylistResult
@@ -11,7 +12,7 @@ import xyz.mpv.rex.addon.ytdl.model.YtdlpInstallationInfo
 import xyz.mpv.rex.addon.ytdl.model.YtdlpReleaseChannel
 
 object IpcBundleConverter {
-    const val INTERFACE_VERSION = 2
+    const val INTERFACE_VERSION = 3
 
     // Status Keys
     const val KEY_IS_INSTALLED = "is_installed"
@@ -40,6 +41,7 @@ object IpcBundleConverter {
     const val KEY_UPLOADER = "uploader"
     const val KEY_HTTP_HEADERS = "http_headers" // Bundle of String -> String
     const val KEY_SUBTITLES = "subtitles"       // Bundle of String -> String
+    const val KEY_CHAPTERS_JSON = "chapters_json"
     const val KEY_VIDEO_QUALITIES_JSON = "video_qualities_json"
     const val KEY_AUDIO_TRACKS_JSON = "audio_tracks_json"
     const val KEY_ERROR_MESSAGE = "error_message"
@@ -92,6 +94,18 @@ object IpcBundleConverter {
         val subsBundle = Bundle()
         result.subtitles.forEach { (k, v) -> subsBundle.putString(k, v) }
         putBundle(KEY_SUBTITLES, subsBundle)
+
+        if (result.chapters.isNotEmpty()) {
+            val chaptersArray = JSONArray()
+            for (chapter in result.chapters) {
+                val obj = JSONObject().apply {
+                    put("start_time", chapter.startTimeSeconds)
+                    put("title", chapter.title)
+                }
+                chaptersArray.put(obj)
+            }
+            putString(KEY_CHAPTERS_JSON, chaptersArray.toString())
+        }
 
         if (result.audioTracks.isNotEmpty()) {
             val audioArray = JSONArray()

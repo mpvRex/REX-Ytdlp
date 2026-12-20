@@ -14,6 +14,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import xyz.mpv.rex.addon.ytdl.model.ChapterRef
 import xyz.mpv.rex.addon.ytdl.model.ExtractionOptions
 import xyz.mpv.rex.addon.ytdl.model.PlaylistEntry
 import xyz.mpv.rex.addon.ytdl.model.PlaylistResult
@@ -360,6 +361,7 @@ object YtdlpManager {
 
             val availableQualities = extractAvailableQualities(root, videoUrl, audioUrl)
             val audioTracks = extractAudioTracks(root, audioUrl)
+            val chapters = extractChapters(root)
 
             StreamResolutionResult(
                 isSuccess = true,
@@ -372,6 +374,7 @@ object YtdlpManager {
                 uploader = uploader,
                 httpHeaders = headersMap,
                 subtitles = subtitlesMap,
+                chapters = chapters,
                 availableQualities = availableQualities,
             )
         }.getOrNull()
@@ -726,6 +729,26 @@ object YtdlpManager {
         }
 
         return resultQualities
+    }
+
+    /**
+     * Collects yt-dlp's `chapters` array (`[{start_time, title}]`, e.g. YouTube chapters) into
+     * chapter markers the host can apply to mpv's `chapter-list` after the file loads.
+     *
+     * Entries without a usable start time are skipped; blank titles get the same
+     * `Chapter NN` fallback mpv's own ytdl_hook uses. Results are sorted by start time.
+     */
+    private fun extractChapters(root: JSONObject): List<ChapterRef> {
+        val chaptersJson = root.optJSONArray("chapters") ?: return emptyList()
+        val chapters = ArrayList<ChapterRef>(chaptersJson.length())
+        for (i in 0 until chaptersJson.length()) {
+            val obj = chaptersJson.optJSONObject(i) ?: continue
+            val start = obj.optDouble("start_time", Double.NaN)
+            if (start.isNaN() || start < 0.0) continue
+            val title = obj.optionalString("title") ?: "Chapter %02d".format(chapters.size + 1)
+            chapters.add(ChapterRef(startTimeSeconds = start, title = title))
+        }
+        return chapters.sortedWith(compareBy<ChapterRef> { it.startTimeSeconds }.thenBy { it.title })
     }
 
     /**
