@@ -73,6 +73,7 @@ jobs:
             "x86_64:x86_64"
           )
 
+          APKS=()
           for item in "${CONFIGS[@]}"; do
             FLAVOR="${item%%:*}"
             ARCH="${item##*:}"
@@ -82,10 +83,26 @@ jobs:
               find app/build/outputs -type f
               exit 1
             fi
-            cp "$APK_SRC" "release-artifacts/REX-Ytdlp-${ARCH}-${TAG_NAME}.apk"
+            APK_NAME="REX-Ytdlp-${ARCH}-${TAG_NAME}.apk"
+            cp "$APK_SRC" "release-artifacts/${APK_NAME}"
+            APKS+=("$APK_NAME")
           done
 
-          sha256sum release-artifacts/*.apk > release-artifacts/SHA256SUMS
+          (
+            cd release-artifacts
+            sha256sum "${APKS[@]}" > SHA256SUMS
+          )
+
+          {
+            echo "### Checksums"
+            echo ""
+            echo "| File | SHA-256 |"
+            echo "| :--- | :--- |"
+            while read -r hash file; do
+              printf '| `%s` | `%s` |\n' "$file" "$hash"
+            done < release-artifacts/SHA256SUMS
+          } > release-body.md
+
           echo "TAG_NAME=$TAG_NAME" >> $GITHUB_ENV
 
           if [ -f "$GITHUB_WORKSPACE/release.keystore" ]; then
@@ -106,16 +123,7 @@ jobs:
         with:
           tag_name: ${{ env.TAG_NAME }}
           name: REX Ytdlp ${{ env.TAG_NAME }}
-          body: |
-            ### Checksums
-
-            | File | SHA-256 |
-            | :--- | :--- |
-            | `REX-Ytdlp-arm64-v8a-${{ env.TAG_NAME }}.apk` | See `SHA256SUMS` |
-            | `REX-Ytdlp-armeabi-v7a-${{ env.TAG_NAME }}.apk` | See `SHA256SUMS` |
-            | `REX-Ytdlp-universal-${{ env.TAG_NAME }}.apk` | See `SHA256SUMS` |
-            | `REX-Ytdlp-x86-${{ env.TAG_NAME }}.apk` | See `SHA256SUMS` |
-            | `REX-Ytdlp-x86_64-${{ env.TAG_NAME }}.apk` | See `SHA256SUMS` |
+          body_path: release-body.md
           files: |
             release-artifacts/REX-Ytdlp-arm64-v8a-${{ env.TAG_NAME }}.apk
             release-artifacts/REX-Ytdlp-armeabi-v7a-${{ env.TAG_NAME }}.apk
