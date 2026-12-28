@@ -15,4 +15,9 @@ data class ExtractionOptions(
      * Added in interface v2 — older hosts never send it, so it is optional.
      */
     val playlistLimit: Int? = null,
+    /**
+     * Raw yt-dlp options forwarded from the host's `mpv.conf` `ytdl-raw-options`.
+     * Added in interface v4 — older hosts never send it, so it defaults to empty.
+     */
+    val rawOptions: List<Pair<String, String>> = emptyList(),
 )

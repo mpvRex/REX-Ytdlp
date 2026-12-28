@@ -152,6 +152,15 @@ object YtdlpManager {
                         add("--cookies")
                         add(it)
                     }
+
+                    val subtitleOpts = resolveSubtitleOptions(options.rawOptions)
+                    val hasSubFormat = options.rawOptions.any { (k, v) ->
+                        k.removePrefix("--").equals("sub-format", ignoreCase = true) && v.isNotBlank()
+                    }
+                    if ((subtitleOpts.writeSubs == true || subtitleOpts.writeAutoSubs == true) && !hasSubFormat) {
+                        add("--sub-format=vtt/srt/best")
+                    }
+                    addAll(buildRawOptionArgs(options.rawOptions, isPlaylist = false))
                 }
 
                 val py = ensurePython(context)
@@ -171,7 +180,7 @@ object YtdlpManager {
                     return@withContext StreamResolutionResult.failure("yt-dlp returned empty metadata")
                 }
 
-                parseStreamMetadata(jsonOutput)
+                parseStreamMetadata(jsonOutput, options.rawOptions)
                     ?: StreamResolutionResult.failure("Unable to parse stream metadata from yt-dlp output")
             } catch (cancellation: CancellationException) {
                 throw cancellation
@@ -248,6 +257,14 @@ object YtdlpManager {
                     if (options.geoBypass) {
                         add("--geo-bypass")
                     }
+
+                    addAll(
+                        buildRawOptionArgs(
+                            options.rawOptions,
+                            isPlaylist = true,
+                            isYouTubePlaylist = isYouTubeUrl(url),
+                        )
+                    )
                 }
 
                 val py = ensurePython(context)
@@ -277,7 +294,10 @@ object YtdlpManager {
             }
         }
 
-    private fun parseStreamMetadata(payload: String): StreamResolutionResult? {
+    internal fun parseStreamMetadata(
+        payload: String,
+        rawOptions: List<Pair<String, String>> = emptyList(),
+    ): StreamResolutionResult? {
         return runCatching {
             val root = JSONObject(payload)
             val title = root.optionalString("title")
@@ -299,24 +319,7 @@ object YtdlpManager {
                 }
             }
 
-            val subtitlesMap = mutableMapOf<String, String>()
-            root.optJSONObject("subtitles")?.let { subsJson ->
-                val langs = subsJson.keys()
-                while (langs.hasNext()) {
-                    val lang = langs.next()
-                    subsJson.optJSONArray(lang)?.let { tracks ->
-                        for (i in 0 until tracks.length()) {
-                            val trackObj = tracks.optJSONObject(i) ?: continue
-                            val ext = trackObj.optString("ext")
-                            val subUrl = trackObj.optionalString("url")
-                            if (subUrl != null && (ext == "vtt" || ext == "srt")) {
-                                subtitlesMap[lang] = subUrl
-                                break
-                            }
-                        }
-                    }
-                }
-            }
+            val subtitlesMap = extractSubtitles(root, rawOptions)
 
             var videoUrl: String? = null
             var audioUrl: String? = null
@@ -863,10 +866,316 @@ object YtdlpManager {
     private fun isMobileUserAgent(userAgent: String): Boolean =
         MOBILE_UA_REGEX.containsMatchIn(userAgent)
 
+    private data class SubtitleOptions(
+        val writeSubs: Boolean? = null,
+        val writeAutoSubs: Boolean? = null,
+        val subLangs: String? = null,
+    )
+
+    private fun resolveSubtitleOptions(rawOptions: List<Pair<String, String>>): SubtitleOptions {
+        var writeSubs: Boolean? = null
+        var writeAutoSubs: Boolean? = null
+        var subLangs: String? = null
+        for ((rawKey, value) in rawOptions) {
+            when (rawKey.trim().removePrefix("--").lowercase()) {
+                "write-subs", "write-sub" -> writeSubs = true
+                "no-write-subs", "no-write-sub" -> writeSubs = false
+                "write-auto-subs", "write-auto-sub", "write-automatic-subs", "write-automatic-sub" -> writeAutoSubs = true
+                "no-write-auto-subs", "no-write-auto-sub", "no-write-automatic-subs", "no-write-automatic-sub" -> writeAutoSubs = false
+                "sub-langs", "sub-lang" -> subLangs = value.takeIf(String::isNotBlank)
+            }
+        }
+        return SubtitleOptions(writeSubs, writeAutoSubs, subLangs)
+    }
+
+    private fun extractSubtitles(
+        root: JSONObject,
+        rawOptions: List<Pair<String, String>>,
+    ): Map<String, String> {
+        val opts = resolveSubtitleOptions(rawOptions)
+        val hasAnySubtitleOption = opts.writeSubs != null || opts.writeAutoSubs != null || opts.subLangs != null
+        if (!hasAnySubtitleOption) {
+            return collectSubtitleTracks(root.optJSONObject("subtitles"), allowExtendedExts = false)
+        }
+        if (opts.writeSubs == false && opts.writeAutoSubs != true) {
+            return emptyMap()
+        }
+
+        if (opts.writeSubs == true || opts.writeAutoSubs == true) {
+            val requested = root.optJSONObject("requested_subtitles")
+            if (requested != null) {
+                val manualSubs = if (opts.writeSubs != false) root.optJSONObject("subtitles") else null
+                val autoSubs = if (opts.writeAutoSubs == true) root.optJSONObject("automatic_captions") else null
+                val result = LinkedHashMap<String, String>()
+                val langs = requested.keys()
+                while (langs.hasNext()) {
+                    val lang = langs.next()
+                    val track = requested.optJSONObject(lang) ?: continue
+                    val ext = track.optString("ext").lowercase()
+                    val trackUrl = track.optionalString("url")
+                    val resolvedUrl = when {
+                        trackUrl != null && ext in PREFERRED_SUB_EXTS -> trackUrl
+                        else -> pickSubtitleUrl(manualSubs?.optJSONArray(lang), allowExtendedExts = true)
+                            ?: pickSubtitleUrl(autoSubs?.optJSONArray(lang), allowExtendedExts = true)
+                            ?: trackUrl?.takeIf { ext in EXTENDED_SUB_EXTS }
+                    }
+                    if (resolvedUrl != null) {
+                        result[lang] = resolvedUrl
+                    }
+                }
+                return result
+            }
+
+            val merged = LinkedHashMap<String, String>()
+            if (opts.writeSubs != false) {
+                merged.putAll(collectSubtitleTracks(root.optJSONObject("subtitles"), allowExtendedExts = true))
+            }
+            if (opts.writeAutoSubs == true) {
+                for ((lang, url) in collectSubtitleTracks(root.optJSONObject("automatic_captions"), allowExtendedExts = true)) {
+                    merged.putIfAbsent(lang, url)
+                }
+            }
+            return filterSubtitlesByLangs(merged, opts.subLangs)
+        }
+
+        // Only sub-langs was specified: keep manual subtitles filtered by sub-langs.
+        val manual = collectSubtitleTracks(root.optJSONObject("subtitles"), allowExtendedExts = false)
+        return filterSubtitlesByLangs(manual, opts.subLangs)
+    }
+
+    private fun collectSubtitleTracks(
+        subsJson: JSONObject?,
+        allowExtendedExts: Boolean,
+    ): LinkedHashMap<String, String> {
+        val result = LinkedHashMap<String, String>()
+        if (subsJson == null) return result
+        val langs = subsJson.keys()
+        while (langs.hasNext()) {
+            val lang = langs.next()
+            val url = pickSubtitleUrl(subsJson.optJSONArray(lang), allowExtendedExts)
+            if (url != null) {
+                result[lang] = url
+            }
+        }
+        return result
+    }
+
+    private fun pickSubtitleUrl(tracks: JSONArray?, allowExtendedExts: Boolean): String? {
+        if (tracks == null) return null
+        for (i in 0 until tracks.length()) {
+            val trackObj = tracks.optJSONObject(i) ?: continue
+            val ext = trackObj.optString("ext").lowercase()
+            val subUrl = trackObj.optionalString("url") ?: continue
+            if (ext in PREFERRED_SUB_EXTS) return subUrl
+        }
+        if (allowExtendedExts) {
+            for (i in 0 until tracks.length()) {
+                val trackObj = tracks.optJSONObject(i) ?: continue
+                val ext = trackObj.optString("ext").lowercase()
+                val subUrl = trackObj.optionalString("url") ?: continue
+                if (ext in EXTENDED_SUB_EXTS) return subUrl
+            }
+        }
+        return null
+    }
+
+    private fun filterSubtitlesByLangs(
+        subtitles: Map<String, String>,
+        subLangsSpec: String?,
+    ): Map<String, String> {
+        if (subtitles.isEmpty() || subLangsSpec.isNullOrBlank()) return subtitles
+        val tokens = subLangsSpec.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+        if (tokens.isEmpty()) return subtitles
+
+        val hasPositive = tokens.any { !it.startsWith("-") }
+        val selected = LinkedHashMap<String, String>()
+        if (!hasPositive) {
+            selected.putAll(subtitles)
+        }
+        for (token in tokens) {
+            val isExclusion = token.startsWith("-")
+            val patternText = if (isExclusion) token.substring(1).trim() else token
+            if (patternText.isEmpty()) continue
+            val matcher: (String) -> Boolean = if (patternText.equals("all", ignoreCase = true)) {
+                { true }
+            } else {
+                val regex = runCatching {
+                    Regex("^(?:$patternText)$", RegexOption.IGNORE_CASE)
+                }.getOrElse {
+                    val glob = patternText.split('*').joinToString(".*") { Regex.escape(it) }
+                    Regex("^$glob$", RegexOption.IGNORE_CASE)
+                }
+                val matchFn: (String) -> Boolean = { lang -> regex.matches(lang) }
+                matchFn
+            }
+            if (isExclusion) {
+                selected.keys.removeAll { matcher(it) }
+            } else {
+                for ((lang, url) in subtitles) {
+                    if (lang !in selected && matcher(lang)) {
+                        selected[lang] = url
+                    }
+                }
+            }
+        }
+        return selected
+    }
+
+    internal fun buildRawOptionArgs(
+        rawOptions: List<Pair<String, String>>,
+        isPlaylist: Boolean,
+        isYouTubePlaylist: Boolean = false,
+    ): List<String> {
+        if (rawOptions.isEmpty()) return emptyList()
+        val args = mutableListOf<String>()
+        for ((rawKey, value) in rawOptions) {
+            val key = rawKey.trim().removePrefix("--").trim()
+            if (key.isEmpty() || !VALID_OPTION_KEY.matches(key)) continue
+            if (value.contains('\u0000')) continue
+
+            val lower = key.lowercase()
+            if (lower in BLOCKED_RAW_OPTIONS) continue
+            if (isPlaylist) {
+                if (lower in BLOCKED_PLAYLIST_RAW_OPTIONS) continue
+                if (isYouTubePlaylist && lower == "user-agent" && isMobileUserAgent(value)) {
+                    Log.w(TAG, "Ignoring mobile User-Agent from raw options for YouTube playlist extraction")
+                    continue
+                }
+            } else if (lower in BLOCKED_STREAM_RAW_OPTIONS) {
+                continue
+            }
+
+            if (value.isEmpty()) {
+                if (lower in VALUE_REQUIRED_OPTIONS) continue
+                args.add("--$key")
+            } else {
+                args.add("--$key=$value")
+            }
+        }
+        return args
+    }
+
     private fun JSONObject.optionalString(key: String): String? =
         optString(key)
             .trim()
             .takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
 
     private val MOBILE_UA_REGEX = Regex("\\b(Mobile|Android|iPhone|iPad|iPod)\\b", RegexOption.IGNORE_CASE)
+    private val VALID_OPTION_KEY = Regex("^[A-Za-z0-9][A-Za-z0-9_-]*$")
+    private val PREFERRED_SUB_EXTS = setOf("vtt", "srt")
+    private val EXTENDED_SUB_EXTS = setOf("ass", "ssa", "ttml")
+    private val BLOCKED_RAW_OPTIONS = setOf(
+        "exec",
+        "exec-before-download",
+        "print-to-file",
+        "config-location",
+        "config-locations",
+        "ignore-config",
+        "plugin-dirs",
+        "no-plugin-dirs",
+        "update",
+        "update-to",
+        "rm-cache-dir",
+        "batch-file",
+        "download-archive",
+        "output",
+        "paths",
+        "dump-json",
+        "dump-single-json",
+        "print",
+        "print-json",
+        "get-url",
+        "get-title",
+        "get-id",
+        "get-thumbnail",
+        "get-description",
+        "get-duration",
+        "get-filename",
+        "get-format",
+        "list-formats",
+        "list-subs",
+        "list-extractors",
+        "skip-download",
+        "no-download",
+        "simulate",
+        "no-simulate",
+        "write-info-json",
+        "write-description",
+        "write-annotations",
+        "write-thumbnail",
+        "write-all-thumbnails",
+        "write-link",
+        "write-url-link",
+        "write-webloc-link",
+        "write-desktop-link",
+        "write-playlist-metafiles",
+        "write-comments",
+        "js-runtimes",
+        "no-js-runtimes",
+        "load-info-json",
+        "cache-dir",
+        "no-cache-dir",
+        "no-progress",
+        "progress",
+        "quiet",
+        "verbose",
+        "cookies-from-browser",
+        "no-cookies-from-browser",
+        "color",
+        "newline",
+        "console-title",
+    )
+    private val BLOCKED_STREAM_RAW_OPTIONS = setOf(
+        "yes-playlist",
+        "no-playlist",
+        "playlist-end",
+        "flat-playlist",
+    )
+    private val BLOCKED_PLAYLIST_RAW_OPTIONS = setOf(
+        "yes-playlist",
+        "no-playlist",
+        "playlist-end",
+        "flat-playlist",
+        "no-flat-playlist",
+        "format",
+        "format-sort",
+        "format-sort-force",
+        "no-format-sort-force",
+        "write-subs",
+        "write-sub",
+        "no-write-subs",
+        "no-write-sub",
+        "write-auto-subs",
+        "write-auto-sub",
+        "write-automatic-subs",
+        "write-automatic-sub",
+        "no-write-auto-subs",
+        "no-write-auto-sub",
+        "no-write-automatic-subs",
+        "no-write-automatic-sub",
+        "sub-langs",
+        "sub-lang",
+        "sub-format",
+    )
+    private val VALUE_REQUIRED_OPTIONS = setOf(
+        "proxy",
+        "user-agent",
+        "referer",
+        "cookies",
+        "extractor-args",
+        "format",
+        "format-sort",
+        "sub-langs",
+        "sub-lang",
+        "sub-format",
+        "add-headers",
+        "add-header",
+        "source-address",
+        "socket-timeout",
+        "retries",
+        "extractor-retries",
+        "geo-verification-proxy",
+        "geo-bypass-country",
+        "geo-bypass-ip-block",
+    )
 }

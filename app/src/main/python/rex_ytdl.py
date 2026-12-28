@@ -135,23 +135,36 @@ class _CollectingLogger:
 
 
 def _get_ydl_opts(args):
+    import contextlib
+    import io
     import yt_dlp
+
     ydl_opts = {}
+    stderr_buf = io.StringIO()
     try:
         if hasattr(yt_dlp, 'parse_options'):
-            res = yt_dlp.parse_options(args)
+            with contextlib.redirect_stderr(stderr_buf):
+                res = yt_dlp.parse_options(args)
             if hasattr(res, 'ydl_opts'):
                 ydl_opts = res.ydl_opts
             elif isinstance(res, (tuple, list)) and len(res) >= 4:
                 ydl_opts = res[3]
+    except SystemExit as e:
+        detail = stderr_buf.getvalue().strip() or str(e)
+        raise ValueError(f"Invalid yt-dlp option: {detail}")
     except Exception:
         pass
 
     if not ydl_opts:
+        stderr_buf = io.StringIO()
         try:
             from yt_dlp.options import parseOpts
-            _, opts, _ = parseOpts(args)
+            with contextlib.redirect_stderr(stderr_buf):
+                _, opts, _ = parseOpts(args)
             ydl_opts = vars(opts) if hasattr(opts, '__dict__') else opts
+        except SystemExit as e:
+            detail = stderr_buf.getvalue().strip() or str(e)
+            raise ValueError(f"Invalid yt-dlp option: {detail}")
         except Exception:
             ydl_opts = {}
 

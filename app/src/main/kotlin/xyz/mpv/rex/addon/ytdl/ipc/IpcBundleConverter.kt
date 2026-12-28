@@ -12,7 +12,7 @@ import xyz.mpv.rex.addon.ytdl.model.YtdlpInstallationInfo
 import xyz.mpv.rex.addon.ytdl.model.YtdlpReleaseChannel
 
 object IpcBundleConverter {
-    const val INTERFACE_VERSION = 3
+    const val INTERFACE_VERSION = 4
 
     // Status Keys
     const val KEY_IS_INSTALLED = "is_installed"
@@ -53,6 +53,8 @@ object IpcBundleConverter {
 
     // Options Keys (playlist import)
     const val KEY_OPT_PLAYLIST_LIMIT = "opt_playlist_limit"
+    // Options Keys (interface v4)
+    const val KEY_OPT_RAW_OPTIONS_JSON = "opt_raw_options_json"
 
     fun toBundle(status: YtdlpInstallationInfo): Bundle = Bundle().apply {
         putBoolean(KEY_IS_INSTALLED, status.isInstalled)
@@ -74,7 +76,24 @@ object IpcBundleConverter {
             extractorArgs = bundle.getString(KEY_OPT_EXTRACTOR_ARGS),
             geoBypass = bundle.getBoolean(KEY_OPT_GEO_BYPASS, true),
             playlistLimit = bundle.getInt(KEY_OPT_PLAYLIST_LIMIT, 0).takeIf { it > 0 },
+            rawOptions = parseRawOptions(bundle.getString(KEY_OPT_RAW_OPTIONS_JSON)),
         )
+    }
+
+    private fun parseRawOptions(json: String?): List<Pair<String, String>> {
+        if (json.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val array = JSONArray(json)
+            buildList(array.length()) {
+                for (i in 0 until array.length()) {
+                    val obj = array.optJSONObject(i) ?: continue
+                    val key = obj.optString("k").trim()
+                    if (key.isEmpty()) continue
+                    val value = if (obj.isNull("v")) "" else obj.optString("v", "")
+                    add(key to value)
+                }
+            }
+        }.getOrDefault(emptyList())
     }
 
     fun toBundle(result: StreamResolutionResult): Bundle = Bundle().apply {
