@@ -1,6 +1,6 @@
 # REX Ytdlp
 
-A headless companion add-on for [REX Player](https://github.com/mpvRex/mpvRex).
+A headless companion add-on for [REX Player](https://github.com/mpvRex/REX-Player).
 
 ## Overview
 
